@@ -44,6 +44,7 @@ import {
   type PendingApprovalsStore,
   pendingApprovals as defaultPendingApprovals,
 } from "../permissions/pending.js";
+import { normalizeSandboxPayload } from "../tools/sandbox.js";
 import type { HookRunner } from "./runner.js";
 
 /**
@@ -75,6 +76,8 @@ const E2_CAMPAIGN_RETRY_WINDOW_MS = 2 * 60 * 1_000;
 export const AUTH_SUB_KEY = "inalpha__authSub";
 /** Internal dispatch guard; never populated from model or HTTP body fields. */
 const APPROVED_INPUT_DIGEST_KEY = "inalpha__approvedInputDigest";
+/** Unforgeable in-process grant for direct server-side dispatch of single-use approved tools. */
+const DIRECT_DISPATCH_GRANTS = new WeakMap<object, { operationId: string; inputDigest: string }>();
 
 /**
  * 提取 conversation 级稳定 ID；明确忽略每轮变化的 ``runId``。
@@ -243,6 +246,9 @@ export function withHooks<T extends GenericTool>(tool: T, opts: WithHooksOptions
 
           let preparation: unknown;
           try {
+            if (toolName === "sandbox.run_code") {
+              effectiveInput = normalizeSandboxPayload(effectiveInput);
+            }
             const prepared = await opts.approvalPreflight?.(toolName, effectiveInput, ctx);
             if (prepared) {
               effectiveInput = prepared.input;
@@ -263,22 +269,39 @@ export function withHooks<T extends GenericTool>(tool: T, opts: WithHooksOptions
           const approvalInput = llmSnapshot
             ? { request: projectedInput, llm_snapshot: llmSnapshot }
             : projectedInput;
+          const currentDigest = approvalInputDigest(approvalInput);
           const dispatchedDigest = getRequestContextValue<string>(ctx, APPROVED_INPUT_DIGEST_KEY);
-          if (dispatchedDigest && approvalInputDigest(approvalInput) !== dispatchedDigest) {
+          if (dispatchedDigest && currentDigest !== dispatchedDigest) {
             return { isError: true, deniedBy: "approval-input-drift", toolName,
               message: "APPROVED_INPUT_CHANGED: preparation differs from the approved frozen task; request a new approval." };
           }
-          const operationId = await store.consumeApproved({
-            authSub,
-            sessionId,
-            toolName,
-            approvalInput,
-            reuseAfterConsume: ["evolver.run_evolution", "evolver.start_evolution_loop"].includes(toolName),
-            reuseOnceAfterConsumeMs:
-              toolName === "evolver.run_event_campaign"
-                ? E2_CAMPAIGN_RETRY_WINDOW_MS
-                : undefined,
-          });
+          const rcObject = (ctx as { requestContext?: unknown } | undefined)?.requestContext;
+          const directGrant = rcObject && typeof rcObject === "object"
+            ? DIRECT_DISPATCH_GRANTS.get(rcObject)
+            : undefined;
+          let operationId: string | undefined;
+          if (directGrant) {
+            DIRECT_DISPATCH_GRANTS.delete(rcObject as object);
+            if (
+              dispatchedDigest
+              && directGrant.inputDigest === dispatchedDigest
+              && currentDigest === directGrant.inputDigest
+            ) {
+              operationId = directGrant.operationId;
+            }
+          } else {
+            operationId = await store.consumeApproved({
+              authSub,
+              sessionId,
+              toolName,
+              approvalInput,
+              reuseAfterConsume: ["evolver.run_evolution", "evolver.start_evolution_loop"].includes(toolName),
+              reuseOnceAfterConsumeMs:
+                toolName === "evolver.run_event_campaign"
+                  ? E2_CAMPAIGN_RETRY_WINDOW_MS
+                  : undefined,
+            });
+          }
           if (!operationId) {
             const approvalViewInput = llmSnapshot
               ? { request: effectiveInput, llm_snapshot: llmSnapshot, preparation }
@@ -408,6 +431,26 @@ export function withHooks<T extends GenericTool>(tool: T, opts: WithHooksOptions
         [APPROVED_INPUT_DIGEST_KEY, command.view.inputDigest],
       ]);
       return await wrapped.execute!(payload.request, { requestContext });
+    });
+  } else if (tool.id === "sandbox.run_code") {
+    const store = opts.pendingApprovals ?? defaultPendingApprovals;
+    store.registerApprovedExecution(tool.id, async (command, freshContext) => {
+      const authSub = defaultGetAuthSub(freshContext);
+      if (!authSub) throw new Error("approved execution identity is unavailable");
+      const frozenPayload = normalizeSandboxPayload(command.approvalInput);
+      if (approvalInputDigest(frozenPayload) !== command.view.inputDigest) {
+        throw new Error("approved execution digest mismatch");
+      }
+      const requestContext = new Map<string, unknown>([
+        [AUTH_SUB_KEY, authSub],
+        ["sessionId", command.view.sessionId],
+        [APPROVED_INPUT_DIGEST_KEY, command.view.inputDigest],
+      ]);
+      DIRECT_DISPATCH_GRANTS.set(requestContext, {
+        operationId: command.view.requestId,
+        inputDigest: command.view.inputDigest,
+      });
+      return await wrapped.execute!(frozenPayload, { requestContext });
     });
   }
   return wrapped as T;

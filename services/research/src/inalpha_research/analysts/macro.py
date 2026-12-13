@@ -27,8 +27,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..researchers.base import infer_asset_type
+from ..untrusted_evidence import UNTRUSTED_EVIDENCE_RULES, render_untrusted_evidence
 from .base import Analyst
-from .untrusted_evidence import UNTRUSTED_EVIDENCE_RULES, render_untrusted_evidence
 
 #: FRED daily 序列 → 展示名。与 factor 服务 macro_adapter ``_SERIES_META`` 的
 #: daily 组保持一致（都是 +1 天发布滞后的市场化序列）。

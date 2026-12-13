@@ -20,8 +20,6 @@ from typing import Any
 from inalpha_shared import get_logger
 from inalpha_shared.usage import usage_stage
 
-from .analysts.untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
-from .analysts.utils import wrap_untrusted_evidence
 from .llm.client import LLMClient, LLMError
 from .schemas import (
     AnalystBrief,
@@ -32,6 +30,7 @@ from .schemas import (
     StrategyFamily,
     StrategyHint,
 )
+from .untrusted_evidence import UNTRUSTED_EVIDENCE_RULES, wrap_untrusted_evidence
 
 _logger = get_logger(__name__)
 

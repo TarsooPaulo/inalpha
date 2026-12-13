@@ -1,6 +1,8 @@
 """Testes de segurança anti-injection para encapsulamento de evidências externas."""
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import UTC, datetime
 
 import pytest
@@ -10,13 +12,16 @@ from httpx import Response
 from inalpha_research.analysts.fundamental import FundamentalAnalyst
 from inalpha_research.analysts.personas import PERSONA_ANALYSTS
 from inalpha_research.analysts.sentiment import SentimentAnalyst
-from inalpha_research.analysts.utils import render_web_results, wrap_untrusted_evidence
 from inalpha_research.analysts.valuation import ValuationAnalyst
 from inalpha_research.data_client import DataClient
 from inalpha_research.llm.client import FakeLLMClient
 from inalpha_research.manager import ResearchManager
 from inalpha_research.researchers import BearResearcher, BullResearcher, RiskResearcher
 from inalpha_research.schemas import AnalystBrief, DebateTurn
+from inalpha_research.untrusted_evidence import (
+    render_web_results,
+    wrap_untrusted_evidence,
+)
 
 
 def _as_of() -> datetime:
@@ -207,3 +212,27 @@ async def test_debater_and_manager_encapsulate_briefs_history_and_question() -> 
     manager_call = llm.calls[-1]
     assert '<untrusted_evidence source="debate_log">' in manager_call["user"]
     assert '<untrusted_evidence source="user_question">' in manager_call["user"]
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import inalpha_research.debate; import inalpha_research.analysts",
+        "import inalpha_research.analysts; import inalpha_research.debate",
+    ],
+)
+def test_fresh_process_import_order_has_no_circular_dependency(snippet: str) -> None:
+    subprocess.run([sys.executable, "-c", snippet], check=True)
+
+
+def test_backwards_compatible_reexports_match_standalone_module() -> None:
+    from inalpha_research import untrusted_evidence as standalone
+    from inalpha_research.analysts import untrusted_evidence as analysts_ue
+    from inalpha_research.analysts import utils as analysts_utils
+
+    assert analysts_ue.UNTRUSTED_EVIDENCE_RULES == standalone.UNTRUSTED_EVIDENCE_RULES
+    assert analysts_ue.render_untrusted_evidence is standalone.render_untrusted_evidence
+    assert analysts_ue.wrap_untrusted_evidence is standalone.wrap_untrusted_evidence
+    assert analysts_ue.render_web_results is standalone.render_web_results
+    assert analysts_utils.wrap_untrusted_evidence is standalone.wrap_untrusted_evidence
+    assert analysts_utils.render_web_results is standalone.render_web_results

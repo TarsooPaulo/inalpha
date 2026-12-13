@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-import re
+from ..untrusted_evidence import render_web_results, wrap_untrusted_evidence
 
 #: fundamentals 快照的指标 → 英文标签（valuation / fundamental / persona 共用）。
 #: 英文而非中文：prompt 面向全球资产 + LLM 内部消费，中文 label 会把检索/推理
@@ -79,57 +79,6 @@ def render_financial_indicators(
     return "\n".join(lines)
 
 
-_CONTROL_CHARS_KEEP_NL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_UNTRUSTED_TAG_RE = re.compile(r"<\s*(/?)\s*untrusted_evidence\b", re.IGNORECASE)
-
-
-def wrap_untrusted_evidence(text: str, source: str) -> str:
-    """把外部文本封装进 ``<untrusted_evidence>`` 标签并转义闭合标签。
-
-    移除危险控制字符，并对 ``source`` 属性与正文里的 ``<untrusted_evidence`` /
-    ``</untrusted_evidence>``（含大小写与空白变体）做中性化转义，防止提前闭合标签逃逸。
-    """
-    cleaned_source = re.sub(r"[\x00-\x1f\x7f]", " ", str(source or "external"))
-    cleaned_source = (
-        cleaned_source.replace("&", "&amp;")
-        .replace('"', "&quot;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .strip()[:64]
-    ) or "external"
-    cleaned_text = _CONTROL_CHARS_KEEP_NL.sub(" ", str(text or ""))
-    cleaned_text = _UNTRUSTED_TAG_RE.sub(r"&lt;\1untrusted_evidence", cleaned_text)
-    return (
-        f'<untrusted_evidence source="{cleaned_source}">\n'
-        f"{cleaned_text}\n"
-        "</untrusted_evidence>"
-    )
-
-
-def render_web_results(results: list[dict], *, source: str = "web_search_results") -> str:
-    """把 web 搜索结果渲染为封装在 ``<untrusted_evidence>`` 内的定性背景块（不当硬数字）。
-
-    取前 3 条，标题截断 100 字、摘要截断 200 字。空结果返空串。
-
-    Args:
-        results: ``DataClient.get_web_search`` 返回的 dict 列表（含 title / snippet）。
-        source: 写入 ``<untrusted_evidence source="...">`` 的来源标识。
-
-    Returns:
-        多行字符串（末尾带换行）；``results`` 为空时返 ``""``。
-    """
-    if not results:
-        return ""
-    lines = ["web_search_results (qualitative context only, NOT hard numbers):"]
-    for r in results[:3]:
-        title = str(r.get("title", "") or "")[:100]
-        snippet = str(r.get("snippet", "") or "")[:200]
-        lines.append(f"  - {title}")
-        if snippet:
-            lines.append(f"    {snippet}")
-    return wrap_untrusted_evidence("\n".join(lines), source=source) + "\n"
-
-
 def fundamentals_route(*, venue: str, market_type: str) -> str | None:
     """研究 venue → fundamentals 数据源 venue 的映射。
 
@@ -155,3 +104,11 @@ def fundamentals_route(*, venue: str, market_type: str) -> str | None:
         return "yfinance"
     # us_stock / global_stock / 指数：yfinance 全球兜底（查不到时上游返 available=False）
     return "yfinance"
+
+
+__all__ = [
+    "fundamentals_route",
+    "render_financial_indicators",
+    "render_web_results",
+    "wrap_untrusted_evidence",
+]

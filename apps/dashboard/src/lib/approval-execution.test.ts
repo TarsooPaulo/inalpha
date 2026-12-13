@@ -19,3 +19,53 @@ it("recognizes a direct E2 loop submission without resuming chat", () => {
   expect(approvalExecutionReceipt({ execution: { loop_id: "680ac835-ef1d-4f72-a298-76ca1ba4c81e" } }))
     .toEqual({ kind: "submitted", runId: "680ac835-ef1d-4f72-a298-76ca1ba4c81e", loop: true });
 });
+
+it("recognizes direct sandbox execution results without resuming chat", () => {
+  expect(
+    approvalExecutionReceipt({
+      ok: true,
+      decision: "allow",
+      execution: {
+        ok: true,
+        stage: "done",
+        stdout: "42\n",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 12,
+        provider: "local-subprocess",
+      },
+    }),
+  ).toEqual({
+    kind: "sandbox",
+    result: {
+      ok: true,
+      stage: "done",
+      stdout: "42\n",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 12,
+      provider: "local-subprocess",
+    },
+  });
+
+  expect(
+    approvalExecutionReceipt({
+      ok: true,
+      decision: "allow",
+      execution: {
+        ok: false,
+        stage: "audit",
+        auditErrors: ["denied import: os"],
+      },
+    }),
+  ).toEqual({
+    kind: "sandbox",
+    result: {
+      ok: false,
+      stage: "audit",
+      auditErrors: ["denied import: os"],
+    },
+  });
+});

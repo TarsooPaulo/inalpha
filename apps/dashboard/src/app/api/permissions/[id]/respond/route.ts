@@ -32,6 +32,37 @@ export async function POST(
   }
 }
 
+type SandboxStatusPreview = {
+  code: string;
+  language: "python" | "node";
+  timeoutMs: number;
+  contractSchema?: string;
+  requireFunctions?: string[];
+};
+
+function parseSandboxStatusPreview(value: unknown): SandboxStatusPreview | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const obj = value as Record<string, unknown>;
+  if (
+    typeof obj.code !== "string" ||
+    obj.code.length === 0 ||
+    (obj.language !== "python" && obj.language !== "node") ||
+    typeof obj.timeoutMs !== "number" ||
+    !Number.isFinite(obj.timeoutMs)
+  ) {
+    return undefined;
+  }
+  return {
+    code: obj.code,
+    language: obj.language,
+    timeoutMs: obj.timeoutMs,
+    ...(typeof obj.contractSchema === "string" ? { contractSchema: obj.contractSchema } : {}),
+    ...(Array.isArray(obj.requireFunctions)
+      ? { requireFunctions: obj.requireFunctions.filter((v): v is string => typeof v === "string") }
+      : {}),
+  };
+}
+
 /** Check live owner-scoped availability before rendering historical approval controls. */
 export async function GET(
   _request: NextRequest,
@@ -39,7 +70,12 @@ export async function GET(
 ) {
   const requestId = (await params).id;
   try {
-    const result = await backendFetch<{ status: string; deadline?: string }>(
+    const result = await backendFetch<{
+      status: string;
+      deadline?: string;
+      toolName?: unknown;
+      sandbox?: unknown;
+    }>(
       "mastra", `/permissions/${encodeURIComponent(requestId)}/status`, { timeoutMs: 5_000 },
     );
     if (result.status === "approved" || result.status === "unavailable") {
@@ -47,8 +83,21 @@ export async function GET(
     }
     const deadline = result.deadline ? Date.parse(result.deadline) : Number.NaN;
     if (result.status !== "pending" || !Number.isFinite(deadline)) throw new Error("invalid approval status");
-    return NextResponse.json({ status: "pending", deadline: result.deadline, remainingMs: Math.max(0, deadline - Date.now()) },
-      { headers: { "Cache-Control": "no-store" } });
+    const sandbox = result.toolName === "sandbox.run_code"
+      ? parseSandboxStatusPreview(result.sandbox)
+      : undefined;
+    if (result.toolName === "sandbox.run_code" && !sandbox) {
+      throw new Error("invalid sandbox approval status");
+    }
+    return NextResponse.json(
+      {
+        status: "pending",
+        deadline: result.deadline,
+        remainingMs: Math.max(0, deadline - Date.now()),
+        ...(sandbox ? { toolName: "sandbox.run_code", sandbox } : {}),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch {
     return NextResponse.json({ error: "approval_status_unavailable" }, { status: 503 });
   }

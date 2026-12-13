@@ -60,6 +60,8 @@ export const APPROVAL_IDENTITY_FIELDS: Readonly<Record<string, readonly string[]
   "evolver.run_evolution": ["seedStrategyId", "budget", "config", "preparation", "retryOfRunId"],
   // E2 一次审批绑定事件快照、可选来源 run 与完整 campaign 配置。
   "evolver.run_event_campaign": ["eventSnapshotId", "sourceRunId", "config"],
+  // 沙盒代码执行绑定完整冻结执行范围（逐字源码、语言、超时、契约、必选函数）。
+  "sandbox.run_code": ["code", "language", "timeoutMs", "contractSchema", "requireFunctions"],
 };
 
 /**
@@ -75,7 +77,7 @@ export function projectApprovalInput(toolName: string, input: unknown): unknown 
   const obj = input as Record<string, unknown>;
   const projected: Record<string, unknown> = {};
   for (const f of fields) {
-    if (f in obj) projected[f] = obj[f];
+    if (f in obj && obj[f] !== undefined) projected[f] = obj[f];
   }
   // 身份字段全缺(schema 演进使 candidateId 变可选 / 越过 schema 直调)→ 投影为空。
   // 绝不能返回 {}:stableStringify({})="{}" 会成同 session 所有缺身份调用的万能 key,

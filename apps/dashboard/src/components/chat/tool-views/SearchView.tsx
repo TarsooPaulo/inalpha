@@ -13,6 +13,7 @@ interface SearchItem {
   link?: string;
   snippet?: string;
   summary?: string;
+  body?: string;
   publisher?: string;
   published_at?: string | null;
 }
@@ -51,7 +52,7 @@ export function SearchView({ s }: { s: SearchShape }) {
         // React 不做 href 白名单、rel 也拦不住当前页执行,非 http(s) 一律降级为纯文本。
         const raw = it.url ?? it.link ?? "";
         const href = /^https?:\/\//i.test(raw) ? raw : "";
-        const desc = it.snippet ?? it.summary ?? "";
+        const desc = it.snippet ?? it.summary ?? it.body ?? "";
         return (
           <div key={`${href}-${i}`} className="min-w-0">
             {href ? (

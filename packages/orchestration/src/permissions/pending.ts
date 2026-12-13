@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import {
+  openExecution,
+  sealExecution,
+  type ExecutionBinding,
+  type ExecutionEnvelope,
+} from "./execution-envelope.js";
+import {
   claimEvolutionOperation,
   findApprovedExecution,
   approveEvolutionExecution,
@@ -47,6 +53,24 @@ export interface ApprovedExecutionCommand {
   approvalInput: unknown;
 }
 
+export interface SandboxApprovalPreview {
+  code: string;
+  language: "python" | "node";
+  timeoutMs: number;
+  contractSchema?: string;
+  requireFunctions?: string[];
+}
+
+export type ApprovalStatusResponse =
+  | {
+      status: "pending";
+      deadline: string;
+      remainingMs: number;
+      toolName?: string;
+      sandbox?: SandboxApprovalPreview;
+    }
+  | { status: "approved" | "unavailable" };
+
 export type ApprovedExecutionHandler = (command: ApprovedExecutionCommand, context: unknown) => Promise<unknown>;
 
 interface PendingApprovalRecord extends PendingApprovalView {
@@ -54,6 +78,7 @@ interface PendingApprovalRecord extends PendingApprovalView {
   authSub: string;
   status: "pending" | "approved";
   timer: ReturnType<typeof setTimeout>;
+  sealedExecution?: ExecutionEnvelope;
 }
 
 interface ConsumedApprovalRecord {
@@ -65,6 +90,8 @@ interface ConsumedApprovalRecord {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const EVOLUTION_OPERATION_RETENTION_MS = 24 * 60 * 60 * 1_000;
+const EVOLUTION_DIRECT_TOOLS = new Set(["evolver.run_evolution", "evolver.start_evolution_loop"]);
+const SINGLE_USE_DIRECT_TOOLS = new Set(["sandbox.run_code"]);
 
 export type PendingTelemetrySink = (record: Record<string, unknown>) => void;
 
@@ -150,6 +177,18 @@ export class PendingApprovalsStore {
       deadline: new Date(createdAt.getTime() + timeoutMs).toISOString(),
       timer: setTimeout(() => this.expire(requestId), timeoutMs),
     };
+    if (SINGLE_USE_DIRECT_TOOLS.has(args.toolName)) {
+      record.sealedExecution = this.trySealExecution(
+        { view: this.toView(record), approvalInput: structuredClone(record.approvalInput) },
+        {
+          authSub: args.authSub,
+          operationId: requestId,
+          sessionId: args.sessionId,
+          toolName: args.toolName,
+          inputDigest: record.inputDigest,
+        },
+      );
+    }
     this.records.set(requestId, record);
     this.identityIndex.set(identity, requestId);
     this.telemetry({
@@ -168,7 +207,9 @@ export class PendingApprovalsStore {
 
   /** Registers only trusted code executors; HTTP callers cannot choose executable code. */
   registerApprovedExecution(toolName: string, handler: ApprovedExecutionHandler): void {
-    if (!["evolver.run_evolution", "evolver.start_evolution_loop"].includes(toolName)) throw new Error("direct approval execution is limited to evolution");
+    if (!EVOLUTION_DIRECT_TOOLS.has(toolName) && !SINGLE_USE_DIRECT_TOOLS.has(toolName)) {
+      throw new Error("direct approval execution is limited to evolution or sandbox");
+    }
     this.executionHandlers.set(toolName, handler);
   }
 
@@ -179,7 +220,7 @@ export class PendingApprovalsStore {
     if (active) { await active; return await this.respondTrusted(requestId, decision, authSub); }
     const record = this.records.get(requestId);
     if (!record || record.authSub !== authSub || record.status !== "pending") return false;
-    if (decision !== "allow" || !["evolver.run_evolution", "evolver.start_evolution_loop"].includes(record.toolName) || !this.persistence?.approveEvolutionExecution) {
+    if (decision !== "allow" || !EVOLUTION_DIRECT_TOOLS.has(record.toolName) || !this.persistence?.approveEvolutionExecution) {
       return this.respond(requestId, decision, authSub);
     }
     if (Date.now() >= Date.parse(record.deadline)) return false;
@@ -201,22 +242,75 @@ export class PendingApprovalsStore {
   }
 
   /** Returns only owner-scoped availability; this read never executes a task. */
-  async status(requestId: string, authSub: string): Promise<{ status: "pending"; deadline: string; remainingMs: number } | { status: "approved" | "unavailable" }> {
+  async status(requestId: string, authSub: string): Promise<ApprovalStatusResponse> {
     const record = this.records.get(requestId);
     if (record) {
       if (record.authSub !== authSub || Date.now() >= Date.parse(record.deadline)) return { status: "unavailable" };
-      if (record.status === "pending") return { status: "pending", deadline: record.deadline, remainingMs: Math.max(0, Date.parse(record.deadline) - Date.now()) };
-      return { status: ["evolver.run_evolution", "evolver.start_evolution_loop"].includes(record.toolName) ? "approved" : "unavailable" };
+      if (record.status === "pending") {
+        const remainingMs = Math.max(0, Date.parse(record.deadline) - Date.now());
+        if (record.toolName === "sandbox.run_code") {
+          const sandbox = this.extractSandboxPreview(record, authSub);
+          if (!sandbox) return { status: "unavailable" };
+          return {
+            status: "pending",
+            deadline: record.deadline,
+            remainingMs,
+            toolName: record.toolName,
+            sandbox,
+          };
+        }
+        return { status: "pending", deadline: record.deadline, remainingMs };
+      }
+      return { status: EVOLUTION_DIRECT_TOOLS.has(record.toolName) ? "approved" : "unavailable" };
     }
     const cached = this.executionCommands.get(requestId);
     if (cached?.authSub === authSub && cached.expiresAt > Date.now()) return { status: "approved" };
     const command = await this.persistence?.findApprovedExecution?.(requestId, authSub);
-    return { status: command && command.view.requestId === requestId && ["evolver.run_evolution", "evolver.start_evolution_loop"].includes(command.view.toolName) ? "approved" : "unavailable" };
+    return { status: command && command.view.requestId === requestId && EVOLUTION_DIRECT_TOOLS.has(command.view.toolName) ? "approved" : "unavailable" };
   }
 
   /** Executes an approved frozen command under a fresh verified owner's request context. */
   async dispatchApproved(requestId: string, authSub: string, context: unknown): Promise<unknown> {
     const record = this.records.get(requestId);
+    if (record && SINGLE_USE_DIRECT_TOOLS.has(record.toolName)) {
+      if (record.authSub !== authSub || record.status !== "approved") return undefined;
+      if (Date.now() >= Date.parse(record.deadline)) {
+        this.expire(requestId);
+        return undefined;
+      }
+      if (!this.executionHandlers.has(record.toolName)) return undefined;
+      const key = `${authSub}\u0000${requestId}`;
+      if (this.dispatching.has(key)) return undefined;
+      let command: ApprovedExecutionCommand;
+      try {
+        command = this.openRecordCommand(record, authSub);
+        if (approvalInputDigest(command.approvalInput) !== command.view.inputDigest) {
+          throw new Error("approved execution digest mismatch");
+        }
+      } catch (err) {
+        this.remove(record);
+        throw err;
+      }
+      const handler = this.executionHandlers.get(record.toolName)!;
+      this.remove(record);
+      this.telemetry({
+        event: "ask_approval_consumed",
+        requestId: command.view.requestId,
+        toolName: command.view.toolName,
+        sessionId: command.view.sessionId,
+        authSub,
+        inputDigest: command.view.inputDigest,
+        ts: new Date().toISOString(),
+      });
+      const run = (async () => await handler(structuredClone(command), context))();
+      this.dispatching.set(key, run);
+      try {
+        return await run;
+      } finally {
+        if (this.dispatching.get(key) === run) this.dispatching.delete(key);
+      }
+    }
+
     let command: ApprovedExecutionCommand | undefined;
     if (record) {
       if (record.authSub !== authSub || record.status !== "approved" || Date.now() >= Date.parse(record.deadline)) return undefined;
@@ -255,6 +349,10 @@ export class PendingApprovalsStore {
   respond(requestId: string, decision: PendingDecision, authSub: string): boolean {
     const record = this.records.get(requestId);
     if (!record || record.authSub !== authSub || record.status !== "pending") return false;
+    if (Date.now() >= Date.parse(record.deadline)) {
+      this.expire(requestId);
+      return false;
+    }
 
     this.telemetry({
       event: "ask_pending_resolved",
@@ -529,6 +627,66 @@ export class PendingApprovalsStore {
       requestId, toolName, toolInput, sessionId, inputDigest, createdAt, deadline,
       ...(chatInvocationId ? { chatInvocationId } : {}),
     });
+  }
+
+  private trySealExecution(
+    command: ApprovedExecutionCommand,
+    binding: ExecutionBinding,
+  ): ExecutionEnvelope | undefined {
+    try {
+      return sealExecution(command, binding);
+    } catch (error) {
+      if (!this.persistence && error instanceof Error && error.message.startsWith("Settings validation failed")) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  private openRecordCommand(record: PendingApprovalRecord, authSub: string): ApprovedExecutionCommand {
+    if (record.sealedExecution) {
+      return openExecution(record.sealedExecution, {
+        authSub,
+        operationId: record.requestId,
+        sessionId: record.sessionId,
+        toolName: record.toolName,
+        inputDigest: record.inputDigest,
+      });
+    }
+    return {
+      view: this.toView(record),
+      approvalInput: structuredClone(record.approvalInput),
+    };
+  }
+
+  private extractSandboxPreview(record: PendingApprovalRecord, authSub: string): SandboxApprovalPreview | undefined {
+    try {
+      const command = this.openRecordCommand(record, authSub);
+      if (approvalInputDigest(command.approvalInput) !== command.view.inputDigest) return undefined;
+      const input = command.approvalInput;
+      if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+      const obj = input as Record<string, unknown>;
+      if (
+        typeof obj.code !== "string" ||
+        obj.code.length === 0 ||
+        (obj.language !== "python" && obj.language !== "node") ||
+        typeof obj.timeoutMs !== "number" ||
+        !Number.isFinite(obj.timeoutMs)
+      ) {
+        return undefined;
+      }
+      return {
+        code: obj.code,
+        language: obj.language,
+        timeoutMs: obj.timeoutMs,
+        ...(typeof obj.contractSchema === "string" ? { contractSchema: obj.contractSchema } : {}),
+        ...(Array.isArray(obj.requireFunctions)
+          ? { requireFunctions: obj.requireFunctions.filter((v): v is string => typeof v === "string") }
+          : {}),
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   private persist(fn: (persistence: ApprovalPersistence) => Promise<void>): void {

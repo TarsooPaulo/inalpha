@@ -18,9 +18,9 @@ from typing import Literal
 
 from inalpha_shared.usage import usage_stage
 
-from ..analysts.utils import wrap_untrusted_evidence
 from ..llm.client import LLMClient
 from ..schemas import AnalystBrief, DebateTurn
+from ..untrusted_evidence import wrap_untrusted_evidence
 
 #: 资产类型 —— 细到能让 prompt 切换"对的术语"，避免在 crypto 上谈 P/E 或在 A 股上谈 halving。
 AssetType = Literal["crypto", "us_stock", "cn_stock", "hk_stock", "global_stock"]

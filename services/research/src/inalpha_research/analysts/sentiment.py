@@ -25,9 +25,12 @@ import httpx
 from inalpha_shared import get_logger
 
 from ..researchers.base import infer_asset_type
+from ..untrusted_evidence import (
+    UNTRUSTED_EVIDENCE_RULES,
+    render_untrusted_evidence,
+    wrap_untrusted_evidence,
+)
 from .base import Analyst
-from .untrusted_evidence import UNTRUSTED_EVIDENCE_RULES, render_untrusted_evidence
-from .utils import wrap_untrusted_evidence
 
 _logger = get_logger(__name__)
 

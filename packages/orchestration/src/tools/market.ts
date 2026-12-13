@@ -13,6 +13,7 @@ import { z } from "zod";
 import { resolveRequestToken } from "../auth.js";
 import { DataClient } from "../clients/data.js";
 import { getSettings } from "../config.js";
+import { toNewsModelOutput } from "./web.js";
 
 type ToolRequestContext = { authToken?: string; get?: (key: string) => unknown };
 
@@ -72,6 +73,7 @@ export const dataGetMarketNewsTool = createTool({
       limit: inputData.limit ?? 20,
     });
   },
+  toModelOutput: (output) => toNewsModelOutput(output, "data.get_market_news"),
 });
 
 // ────────────────────────────────────────────────────────────────────

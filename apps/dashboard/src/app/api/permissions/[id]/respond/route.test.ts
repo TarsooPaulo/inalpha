@@ -92,3 +92,40 @@ it("exposes approved recovery without replaying or leaking the frozen input", as
   expect(await response.json()).toEqual({ status: "approved" });
   expect(mockedBackendFetch).toHaveBeenCalledTimes(1);
 });
+
+it("passes through server-stored sandbox code, language, and timeoutMs when pending and fails closed if missing", async () => {
+  mockedBackendFetch.mockResolvedValue({
+    status: "pending",
+    deadline: "2026-10-09T12:00:00Z",
+    toolName: "sandbox.run_code",
+    sandbox: {
+      code: "print('frozen')",
+      language: "python",
+      timeoutMs: 12_000,
+      contractSchema: "raw",
+    },
+  });
+  const okResp = await GET(new NextRequest("http://dashboard.test/api/permissions/request-1/respond"), { params: Promise.resolve({ id: "request-1" }) });
+  expect(okResp.status).toBe(200);
+  expect(await okResp.json()).toEqual({
+    status: "pending",
+    deadline: "2026-10-09T12:00:00Z",
+    remainingMs: expect.any(Number),
+    toolName: "sandbox.run_code",
+    sandbox: {
+      code: "print('frozen')",
+      language: "python",
+      timeoutMs: 12_000,
+      contractSchema: "raw",
+    },
+  });
+
+  mockedBackendFetch.mockResolvedValue({
+    status: "pending",
+    deadline: "2026-10-09T12:00:00Z",
+    toolName: "sandbox.run_code",
+  });
+  const missingResp = await GET(new NextRequest("http://dashboard.test/api/permissions/request-1/respond"), { params: Promise.resolve({ id: "request-1" }) });
+  expect(missingResp.status).toBe(503);
+  expect(await missingResp.json()).toEqual({ error: "approval_status_unavailable" });
+});

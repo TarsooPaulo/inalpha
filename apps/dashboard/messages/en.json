@@ -341,6 +341,30 @@
           "evolution": "Evaluated evolution candidate",
           "retry": "Explicit retry of the original experiment"
         }
+      },
+      "sandbox": {
+        "title": "Confirm sandbox code execution",
+        "language": "Language",
+        "timeout": "Timeout",
+        "contract": "Output contract",
+        "requireFunctions": "Required functions",
+        "scope": "Approving executes this exact frozen server-side code once. Changing any code or parameter requires a new approval.",
+        "copy": "Copy code",
+        "copied": "Copied"
+      },
+      "sandboxResult": {
+        "passed": "Execution succeeded",
+        "failed": "Execution blocked or failed",
+        "stage": "Stage",
+        "exitCode": "Exit code",
+        "duration": "Duration",
+        "provider": "Provider",
+        "timedOut": "Timed out",
+        "stdout": "Standard output",
+        "stderr": "Standard error",
+        "auditErrors": "Audit errors",
+        "contractErrors": "Contract errors",
+        "parsed": "Parsed contract output"
       }
     },
     "source": {

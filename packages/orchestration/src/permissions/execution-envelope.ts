@@ -16,7 +16,7 @@ export interface ExecutionBinding {
   inputDigest: string;
 }
 
-interface ExecutionEnvelope {
+export interface ExecutionEnvelope {
   format: "inalpha-approved-execution-v1";
   nonce: string;
   ciphertext: string;

@@ -5,11 +5,18 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { Link } from "@/i18n/navigation";
-import { approvalExecutionReceipt } from "@/lib/approval-execution";
+import { Button } from "@/components/ui/button";
+import { approvalExecutionReceipt, type SandboxExecutionResult } from "@/lib/approval-execution";
 
 import { cn } from "@/lib/cn";
 
 import { EvolutionApprovalSummary } from "./EvolutionApprovalSummary";
+import {
+  parseSandboxApprovalPayload,
+  SandboxApprovalSummary,
+  SandboxExecutionResultView,
+  type SandboxApprovalPayload,
+} from "./SandboxApprovalSummary";
 
 import { compact, shortTimestamp } from "./tool-views/format";
 
@@ -43,7 +50,16 @@ export function ToolOutput({ raw, onApprovalTerminal }: { raw: string; onApprova
   }
 
   if (isApprovalEnvelope(parsed)) {
-    return <><EvolutionApprovalSummary envelope={parsed} /><ChatApprovalActions requestId={parsed.requestId} onTerminal={onApprovalTerminal} /></>;
+    return (
+      <>
+        <EvolutionApprovalSummary envelope={parsed} />
+        <ChatApprovalActions
+          requestId={parsed.requestId}
+          toolName={parsed.toolName}
+          onTerminal={onApprovalTerminal}
+        />
+      </>
+    );
   }
 
   // mastra 工具报错封套:红标头 + 直接展开 output(不让用户先点开一层 isError)。
@@ -67,7 +83,7 @@ export function ToolOutput({ raw, onApprovalTerminal }: { raw: string; onApprova
 
 function isApprovalEnvelope(
   value: unknown,
-): value is { requiresApproval: true; requestId: string } {
+): value is { requiresApproval: true; requestId: string; toolName?: string } {
   return Boolean(
     value
       && typeof value === "object"
@@ -77,17 +93,35 @@ function isApprovalEnvelope(
 }
 
 /** Submit a trusted approval and link directly submitted E1 tasks without another model turn. */
-function ChatApprovalActions({ requestId, onTerminal }: { requestId: string; onTerminal?: () => void }) {
+export function ChatApprovalActions({
+  requestId,
+  toolName,
+  onTerminal,
+}: {
+  requestId: string;
+  toolName?: string;
+  onTerminal?: () => void;
+}) {
   const t = useTranslations("activity.approval");
-  const [state, setState] = useState<"checking" | "statusFailed" | "idle" | "recoverable" | "allow" | "deny" | "approved" | "submitted" | "denied" | "expired" | "failed">("checking");
+  const [state, setState] = useState<"checking" | "statusFailed" | "idle" | "recoverable" | "allow" | "deny" | "approved" | "submitted" | "sandboxExecuted" | "denied" | "expired" | "failed">("checking");
 
   const [statusAttempt, setStatusAttempt] = useState(0);
   const [submittedLoop, setSubmittedLoop] = useState(false);
   const [submittedRunId, setSubmittedRunId] = useState<string | null>(null);
   const [approvedRecovery, setApprovedRecovery] = useState(false);
+  const [serverSandbox, setServerSandbox] = useState<SandboxApprovalPayload | null>(null);
+  const [sandboxResult, setSandboxResult] = useState<SandboxExecutionResult | null>(null);
 
   useEffect(() => {
-    if (state === "expired" || state === "denied" || state === "approved" || state === "submitted") onTerminal?.();
+    if (
+      state === "expired" ||
+      state === "denied" ||
+      state === "approved" ||
+      state === "submitted" ||
+      state === "sandboxExecuted"
+    ) {
+      onTerminal?.();
+    }
   }, [state, onTerminal]);
 
   useEffect(() => {
@@ -95,13 +129,19 @@ function ChatApprovalActions({ requestId, onTerminal }: { requestId: string; onT
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     setState("checking");
+    setServerSandbox(null);
     void (async () => {
       try {
         const response = await fetch(`/api/permissions/${encodeURIComponent(requestId)}/respond`, {
           cache: "no-store", signal: controller.signal,
         });
         if (!response.ok) throw new Error("approval status unavailable");
-        const result = await response.json() as { status: string; remainingMs?: number };
+        const result = await response.json() as {
+          status: string;
+          remainingMs?: number;
+          toolName?: unknown;
+          sandbox?: unknown;
+        };
         if (!active) return;
         if (result.status === "approved") {
           setApprovedRecovery(true);
@@ -119,6 +159,12 @@ function ChatApprovalActions({ requestId, onTerminal }: { requestId: string; onT
           setState("expired");
           return;
         }
+        const isSandbox = toolName === "sandbox.run_code" || result.toolName === "sandbox.run_code";
+        if (isSandbox) {
+          const parsedSandbox = parseSandboxApprovalPayload(result.sandbox);
+          if (!parsedSandbox) throw new Error("missing sandbox approval payload");
+          setServerSandbox(parsedSandbox);
+        }
         setState("idle");
         const deadline = performance.now() + remaining;
         const checkDeadline = () => {
@@ -135,7 +181,7 @@ function ChatApprovalActions({ requestId, onTerminal }: { requestId: string; onT
       }
     })();
     return () => { active = false; controller.abort(); if (timer) clearTimeout(timer); };
-  }, [requestId, statusAttempt]);
+  }, [requestId, statusAttempt, toolName]);
 
   const respond = async (decision: "allow" | "deny") => {
     setState(decision);
@@ -157,6 +203,9 @@ function ChatApprovalActions({ requestId, onTerminal }: { requestId: string; onT
           setSubmittedRunId(receipt.runId);
           setSubmittedLoop(receipt.loop === true);
           setState("submitted");
+        } else if (receipt.kind === "sandbox") {
+          setSandboxResult(receipt.result);
+          setState("sandboxExecuted");
         } else {
           setState("approved");
           window.dispatchEvent(new CustomEvent("inalpha:approval-resume"));
@@ -187,34 +236,52 @@ function ChatApprovalActions({ requestId, onTerminal }: { requestId: string; onT
     </div>;
   }
 
+  if (state === "sandboxExecuted" && sandboxResult) {
+    return (
+      <>
+        {serverSandbox && <SandboxApprovalSummary sandbox={serverSandbox} />}
+        <SandboxExecutionResultView result={sandboxResult} />
+      </>
+    );
+  }
+
   if (state === "approved") {
     return <p className="px-2.5 py-2 font-mono text-[11px] text-bull">{t("working")}</p>;
   }
 
+  const sandboxReady = toolName !== "sandbox.run_code" || serverSandbox !== null;
+
   return (
-    <div className="flex items-center justify-between gap-3 px-2.5 py-2">
-      <span className="font-mono text-[10px] text-fg-muted">
-        {state === "failed" ? t("failed") : approvedRecovery ? t("recoveryAvailable") : requestId.slice(0, 8)}
-      </span>
-      <div className="flex items-center gap-1.5">
-        {!approvedRecovery && <button
-          type="button"
-          disabled={state === "allow" || state === "deny"}
-          onClick={() => void respond("deny")}
-          className="rounded-md border border-fox-red/35 px-2 py-1 font-mono text-[10px] uppercase text-fox-red disabled:opacity-40"
-        >
-          {state === "deny" ? t("working") : t("deny")}
-        </button>}
-        <button
-          type="button"
-          disabled={state === "allow" || state === "deny"}
-          onClick={() => void respond("allow")}
-          className="rounded-md border border-bull/35 bg-bull/10 px-2 py-1 font-mono text-[10px] uppercase text-bull disabled:opacity-40"
-        >
-          {state === "allow" ? t("working") : approvedRecovery ? t("recoverTask") : t("allow")}
-        </button>
+    <>
+      {serverSandbox && <SandboxApprovalSummary sandbox={serverSandbox} />}
+      <div className="flex items-center justify-between gap-3 px-2.5 py-2">
+        <span className="font-mono text-[10px] text-fg-muted">
+          {state === "failed" ? t("failed") : approvedRecovery ? t("recoveryAvailable") : requestId.slice(0, 8)}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {!approvedRecovery && <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={state === "allow" || state === "deny"}
+            onClick={() => void respond("deny")}
+            className="h-7 border-fox-red/35 px-2 py-1 font-mono text-[10px] uppercase text-fox-red hover:bg-fox-red/10 hover:text-fox-red"
+          >
+            {state === "deny" ? t("working") : t("deny")}
+          </Button>}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={state === "allow" || state === "deny" || !sandboxReady}
+            onClick={() => void respond("allow")}
+            className="h-7 border-bull/35 bg-bull/10 px-2 py-1 font-mono text-[10px] uppercase text-bull hover:bg-bull/20 hover:text-bull"
+          >
+            {state === "allow" ? t("working") : approvedRecovery ? t("recoverTask") : t("allow")}
+          </Button>
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

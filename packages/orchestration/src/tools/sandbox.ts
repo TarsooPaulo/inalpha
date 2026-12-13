@@ -20,6 +20,49 @@ import { DEFAULT_SANDBOX_TIMEOUT_MS } from "../sandbox/provider.js";
 
 const LanguageSchema = z.enum(["python", "node"]);
 
+export const sandboxRunCodeInputSchema = z.object({
+  code: z.string().min(1).describe("待执行源码"),
+  language: LanguageSchema.describe("python 走 AST 审计 + python3 -c；node 已按安全策略禁用"),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(100)
+    .max(300_000)
+    .default(DEFAULT_SANDBOX_TIMEOUT_MS)
+    .describe("超时（毫秒），默认 30000；所有调用均需人工审批（ask）"),
+  contractSchema: ContractKindSchema.default("raw").describe(
+    "返回值契约：raw=不校验；strategy_v1=要求 stdout 是 JSON {version:'strategy_v1',signals:[...]}",
+  ),
+  requireFunctions: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "AST 审计强制定义的顶层函数名（evolution loop 用 ['generate_signals']）",
+    ),
+});
+
+export type SandboxFrozenPayload = {
+  code: string;
+  language: "python" | "node";
+  timeoutMs: number;
+  contractSchema: "raw" | "strategy_v1";
+  requireFunctions?: string[];
+};
+
+/** Canonicalizes sandbox.run_code inputs into the exact single-use frozen approval payload. */
+export function normalizeSandboxPayload(input: unknown): SandboxFrozenPayload {
+  const parsed = sandboxRunCodeInputSchema.parse(input);
+  return {
+    code: parsed.code,
+    language: parsed.language,
+    timeoutMs: parsed.timeoutMs,
+    contractSchema: parsed.contractSchema,
+    ...(parsed.requireFunctions !== undefined
+      ? { requireFunctions: [...parsed.requireFunctions] }
+      : {}),
+  };
+}
+
 export const sandboxRunCodeTool = createTool({
   id: "sandbox.run_code",
   description: `
@@ -47,26 +90,7 @@ export const sandboxRunCodeTool = createTool({
     - node 本地执行已按安全策略禁用，调用会直接失败
     - contractSchema='strategy_v1' 时 stdout **必须**是一行 JSON：{"version":"strategy_v1","signals":[...]}
   `.trim(),
-  inputSchema: z.object({
-    code: z.string().min(1).describe("待执行源码"),
-    language: LanguageSchema.describe("python 走 AST 审计 + python3 -c；node 已按安全策略禁用"),
-    timeoutMs: z
-      .number()
-      .int()
-      .min(100)
-      .max(300_000)
-      .default(DEFAULT_SANDBOX_TIMEOUT_MS)
-      .describe("超时（毫秒），默认 30000；所有调用均需人工审批（ask）"),
-    contractSchema: ContractKindSchema.default("raw").describe(
-      "返回值契约：raw=不校验；strategy_v1=要求 stdout 是 JSON {version:'strategy_v1',signals:[...]}",
-    ),
-    requireFunctions: z
-      .array(z.string())
-      .optional()
-      .describe(
-        "AST 审计强制定义的顶层函数名（evolution loop 用 ['generate_signals']）",
-      ),
-  }),
+  inputSchema: sandboxRunCodeInputSchema,
   execute: async (inputData) => {
     // ──────────────────────────────────────────
     // 第一道：AST 审计（python 真审；node 直接拒绝）

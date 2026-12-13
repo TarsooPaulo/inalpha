@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from ..analysts.untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
+from ..untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
 from .base import AssetType, Researcher
 
 _ASSET_LABEL: dict[AssetType, str] = {

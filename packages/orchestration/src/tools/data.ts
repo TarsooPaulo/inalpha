@@ -10,6 +10,7 @@ import { z } from "zod";
 import { resolveRequestToken } from "../auth.js";
 import { DataClient } from "../clients/data.js";
 import { getSettings } from "../config.js";
+import { toNewsModelOutput } from "./web.js";
 
 // D-9 multi-market：扩 timeframe 到 5 种 venue 的并集（不支持的 timeframe 由后端 422 拒绝）。
 const TimeframeSchema = z.enum([
@@ -455,6 +456,7 @@ export const dataGetNewsTool = createTool({
       limit: inputData.limit ?? 10,
     });
   },
+  toModelOutput: (output) => toNewsModelOutput(output, "data.get_news"),
 });
 
 export const dataTools = [

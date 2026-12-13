@@ -55,6 +55,207 @@ export function wrapUntrustedWebContent(content: string, source: string): string
   return `<untrusted_web_content source="${safeSource}">\n${sanitized}\n</untrusted_web_content>`;
 }
 
+function pickNonEmptyString(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim().length > 0 ? v : undefined;
+}
+
+function wrapIfNonEmpty(value: unknown, source: string): unknown {
+  if (typeof value === "string" && value.trim().length > 0) {
+    return wrapUntrustedWebContent(value, source);
+  }
+  return value;
+}
+
+function wrapTextFields(
+  entry: Record<string, unknown>,
+  fields: readonly string[],
+  source: string,
+): Record<string, unknown> {
+  const next = { ...entry };
+  for (const field of fields) {
+    if (field in next) {
+      next[field] = wrapIfNonEmpty(next[field], source);
+    }
+  }
+  return next;
+}
+
+function sanitizeThrownCause(cause: unknown, source: string): unknown {
+  if (!cause || typeof cause !== "object") return cause;
+  const raw = cause as Record<string, unknown>;
+  const sanitized: Record<string, unknown> = {};
+  if (typeof raw.name === "string") sanitized.name = raw.name;
+  if (typeof raw.code === "string") sanitized.code = raw.code;
+  if (typeof raw.status === "number") sanitized.status = raw.status;
+  if (typeof raw.message === "string") {
+    sanitized.message = wrapIfNonEmpty(raw.message, source);
+  }
+  return sanitized;
+}
+
+function wrapEnvelopeAware(
+  output: unknown,
+  fallbackSource: string,
+  wrapRecord: (record: Record<string, unknown>) => Record<string, unknown>,
+): { type: "json"; value: unknown } | { type: "text"; value: string } {
+  if (typeof output === "string") {
+    return { type: "text", value: wrapIfNonEmpty(output, fallbackSource) as string };
+  }
+  if (!output || typeof output !== "object" || Array.isArray(output)) {
+    return { type: "json", value: output ?? null };
+  }
+  const record = output as Record<string, unknown>;
+  if (record.isError === true && "output" in record) {
+    const inner = record.output;
+    if (typeof inner === "string") {
+      return {
+        type: "json",
+        value: { ...record, output: wrapIfNonEmpty(inner, fallbackSource) },
+      };
+    }
+    if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+      const innerRecord = wrapRecord(inner as Record<string, unknown>);
+      if ("cause" in innerRecord) {
+        innerRecord.cause = sanitizeThrownCause(innerRecord.cause, fallbackSource);
+      }
+      return { type: "json", value: { ...record, output: innerRecord } };
+    }
+    return { type: "json", value: record };
+  }
+  return { type: "json", value: wrapRecord(record) };
+}
+
+/**
+ * Convert `web.search` / `web.search_news` raw tool output into model-facing
+ * output with untrusted text encapsulated in `<untrusted_web_content>`.
+ */
+export function toWebSearchModelOutput(
+  output: unknown,
+  toolId: string,
+): { type: "json"; value: unknown } | { type: "text"; value: string } {
+  return wrapEnvelopeAware(output, toolId, (record) => {
+    const query = pickNonEmptyString(record.query);
+    const fallbackSource = query ? `${toolId}:${query}` : toolId;
+    const wrapped = wrapTextFields(record, ["error", "message"], fallbackSource);
+    if (!Array.isArray(wrapped.results)) return wrapped;
+
+    wrapped.results = wrapped.results.map((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+      const entry = item as Record<string, unknown>;
+      const itemSource =
+        pickNonEmptyString(entry.url) ||
+        pickNonEmptyString(entry.href) ||
+        pickNonEmptyString(entry.link) ||
+        fallbackSource;
+      return wrapTextFields(
+        entry,
+        ["title", "snippet", "body", "summary", "content"],
+        itemSource,
+      );
+    });
+    return wrapped;
+  });
+}
+
+/**
+ * Convert `web.fetch` raw tool output into model-facing output with body,
+ * title, and error strings encapsulated in `<untrusted_web_content>`.
+ */
+export function toWebFetchModelOutput(
+  output: unknown,
+): { type: "json"; value: unknown } | { type: "text"; value: string } {
+  return wrapEnvelopeAware(output, "web.fetch", (record) => {
+    const source =
+      pickNonEmptyString(record.final_url) ||
+      pickNonEmptyString(record.url) ||
+      "web.fetch";
+    return wrapTextFields(
+      record,
+      ["text", "title", "body", "error", "message"],
+      source,
+    );
+  });
+}
+
+/**
+ * Convert dedicated news tool (`data.get_news`, `data.get_market_news`) raw
+ * output into model-facing output with headlines, summaries, content, and
+ * upstream error text encapsulated in `<untrusted_web_content>`.
+ */
+export function toNewsModelOutput(
+  output: unknown,
+  toolId: string,
+): { type: "json"; value: unknown } | { type: "text"; value: string } {
+  return wrapEnvelopeAware(output, toolId, (record) => {
+    const market = pickNonEmptyString(record.market);
+    const symbol = pickNonEmptyString(record.symbol);
+    const fallbackSource = symbol
+      ? `${toolId}:${market ?? ""}:${symbol}`
+      : market
+        ? `${toolId}:${market}`
+        : toolId;
+
+    const wrapped = wrapTextFields(record, ["error", "message"], fallbackSource);
+
+    if (Array.isArray(wrapped.providers)) {
+      wrapped.providers = wrapped.providers.map((provider) => {
+        if (!provider || typeof provider !== "object" || Array.isArray(provider)) {
+          return provider;
+        }
+        const entry = provider as Record<string, unknown>;
+        const providerName = pickNonEmptyString(entry.provider);
+        const providerSource = providerName ? `${toolId}:${providerName}` : fallbackSource;
+        return wrapTextFields(entry, ["error"], providerSource);
+      });
+    }
+
+    if (Array.isArray(wrapped.items)) {
+      wrapped.items = wrapped.items.map((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+        const entry = item as Record<string, unknown>;
+        const itemSource =
+          pickNonEmptyString(entry.link) ||
+          pickNonEmptyString(entry.url) ||
+          pickNonEmptyString(entry.source_name) ||
+          pickNonEmptyString(entry.source_id) ||
+          pickNonEmptyString(entry.publisher) ||
+          fallbackSource;
+        return wrapTextFields(
+          entry,
+          ["title", "summary", "content", "body", "snippet", "description"],
+          itemSource,
+        );
+      });
+    }
+
+    return wrapped;
+  });
+}
+
+/** Escape XML attribute characters and strip control chars from untrusted source labels. */
+export function escapeXmlAttr(raw: string): string {
+  return raw
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .trim()
+    .slice(0, 512);
+}
+
+/**
+ * Wrap untrusted external web content in `<untrusted_web_content>` delimiters
+ * and neutralize any embedded closing/nested `<untrusted_web_content>` tags.
+ */
+export function wrapUntrustedWebContent(content: string, source: string): string {
+  const safeSource = escapeXmlAttr(source || "external") || "external";
+  const sanitized = content
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
+    .replace(/<\s*(\/?)\s*untrusted_web_content\b/gi, "&lt;$1untrusted_web_content");
+  return `<untrusted_web_content source="${safeSource}">\n${sanitized}\n</untrusted_web_content>`;
+}
+
 function wrapSearchPayload(payload: unknown, fallbackSource: string): unknown {
   if (!payload || typeof payload !== "object") return payload;
   const record = payload as Record<string, unknown>;
@@ -148,6 +349,7 @@ export const webSearchTool = createTool({
       return { results: [], status: "engine_error", error: String(err) };
     }
   },
+  toModelOutput: (output) => toWebSearchModelOutput(output, "web.search"),
 });
 
 // ────────────────────────────────────────────────────────────────────
@@ -189,6 +391,7 @@ export const webSearchNewsTool = createTool({
       return { results: [], status: "engine_error", error: String(err) };
     }
   },
+  toModelOutput: (output) => toWebSearchModelOutput(output, "web.search_news"),
 });
 
 // ────────────────────────────────────────────────────────────────────
@@ -239,6 +442,7 @@ export const webFetchTool = createTool({
       return { url: inputData.url, text: "", error: String(err) };
     }
   },
+  toModelOutput: (output) => toWebFetchModelOutput(output),
 });
 
 export const webTools = [webSearchTool, webSearchNewsTool, webFetchTool] as const;

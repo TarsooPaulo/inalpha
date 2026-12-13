@@ -13,9 +13,9 @@ from __future__ import annotations
 from datetime import datetime
 
 from ..researchers.base import infer_asset_type
+from ..untrusted_evidence import UNTRUSTED_EVIDENCE_RULES, render_web_results
 from .base import Analyst
-from .untrusted_evidence import UNTRUSTED_EVIDENCE_RULES
-from .utils import fundamentals_route, render_financial_indicators, render_web_results
+from .utils import fundamentals_route, render_financial_indicators
 
 _SYSTEM = """
 You are a fundamental / macro analyst covering ANY asset class. The user prompt

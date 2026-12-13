@@ -341,6 +341,30 @@
           "evolution": "已评估演化候选",
           "retry": "原实验的显式重试"
         }
+      },
+      "sandbox": {
+        "title": "确认沙盒代码执行",
+        "language": "语言",
+        "timeout": "超时限制",
+        "contract": "输出契约",
+        "requireFunctions": "必需顶层函数",
+        "scope": "批准后将直接单次执行上述服务端冻结代码。修改任何源码或参数均需重新审批。",
+        "copy": "复制代码",
+        "copied": "已复制"
+      },
+      "sandboxResult": {
+        "passed": "执行成功",
+        "failed": "执行被拦截或失败",
+        "stage": "阶段",
+        "exitCode": "退出码",
+        "duration": "耗时",
+        "provider": "沙盒提供方",
+        "timedOut": "已超时",
+        "stdout": "标准输出",
+        "stderr": "标准错误",
+        "auditErrors": "静态审计错误",
+        "contractErrors": "契约校验错误",
+        "parsed": "契约解析结果"
       }
     },
     "source": {
